@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.6.2](https://github.com/VitaliyR/difero/compare/difero-v1.6.1...difero-v1.6.2) (2026-12-09)
+
+
+### Bug Fixes
+
+* improve performance ([c77ba01](https://github.com/VitaliyR/difero/commit/c77ba01e75e8e24b727e52be070f8654646c01c3))
+* scroll sidebar when scrolling files ([6a672b7](https://github.com/VitaliyR/difero/commit/6a672b7654775add1f56970d07165f0678f77748))
+* toast comment deletion and ability to restore the comment ([e3beaf7](https://github.com/VitaliyR/difero/commit/e3beaf73467042d40dfc51b30c7e0f8284363359))
+
 ## [1.6.1](https://github.com/VitaliyR/difero/compare/difero-v1.6.0...difero-v1.6.1) (2026-11-06)
 
 
