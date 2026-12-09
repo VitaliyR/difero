@@ -54,7 +54,7 @@
     if (event.key === '2') review.setMode('staged');
     if (event.key === '3') review.setMode('unstaged');
     if (event.key === '4') review.setMode('base');
-    if (event.key.toLowerCase() === 'r') review.reload();
+    if (event.key.toLowerCase() === 'r') review.reload({ repos: true });
     if (event.key.toLowerCase() === 's')
       review.setDiffStyle(review.diffStyle === 'split' ? 'unified' : 'split');
     if (event.key.toLowerCase() === 'j') review.moveFile(1);
@@ -86,7 +86,7 @@
   otherCommentCount={review.otherComments.reduce((sum, { comments }) => sum + comments.length, 0)}
   onModeChange={(mode) => review.setMode(mode)}
   onBaseChange={(base) => review.setBase(base)}
-  onReload={() => review.reload()}
+  onReload={() => review.reload({ repos: true })}
   onStage={() => review.stageAll()}
   onCopy={(options) => review.copyComments(options)}
   onHelp={() => (shortcutsOpen = true)}

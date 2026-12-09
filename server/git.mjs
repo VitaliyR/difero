@@ -73,9 +73,13 @@ export async function findRepos(dir) {
 }
 
 export async function countChanges(root) {
-  const output = await git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all'], {
-    encoding: 'utf8',
-  });
+  const output = await git(
+    root,
+    ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=all'],
+    {
+      encoding: 'utf8',
+    },
+  );
   const fields = output.split('\0');
   const counts = { changes: 0, staged: 0, unstaged: 0 };
   for (let index = 0; index < fields.length; index++) {
@@ -349,7 +353,7 @@ async function changeStats(root, mode, comparison) {
   return numstatEntries(value);
 }
 
-async function mapLimit(items, limit, fn) {
+export async function mapLimit(items, limit, fn) {
   const results = new Array(items.length);
   let next = 0;
   await Promise.all(
@@ -365,27 +369,24 @@ async function mapLimit(items, limit, fn) {
 
 async function changedPaths(root, mode, comparison) {
   const args = ['--raw', '-z', '-M', '--no-abbrev', '--no-ext-diff'];
-  const [staged, unstaged, all, untracked] = await Promise.all([
-    git(root, ['diff', '--cached', ...args]),
-    git(root, ['diff', ...args]),
-    mode === 'all' || mode === 'base'
-      ? git(root, ['diff', comparison ?? 'HEAD', ...args], { allowMissing: true })
-      : Promise.resolve(null),
-    git(root, ['ls-files', '--others', '--exclude-standard', '-z']),
+  const diff = (extra, options) => git(root, ['diff', ...extra, ...args], options);
+  const [tracked, untracked] = await Promise.all([
+    mode === 'staged'
+      ? diff(['--cached']).then(diffEntries)
+      : mode === 'unstaged'
+        ? diff([]).then(diffEntries)
+        : diff([comparison ?? 'HEAD'], { allowMissing: true }).then(async (all) =>
+            all === null
+              ? (await Promise.all([diff(['--cached']), diff([])]))
+                  .flatMap(diffEntries)
+                  .map((entry) => ({ ...entry, oldMode: null, oldBlob: null }))
+              : diffEntries(all),
+          ),
+    mode === 'staged'
+      ? Promise.resolve(Buffer.alloc(0))
+      : git(root, ['ls-files', '--others', '--exclude-standard', '-z']),
   ]);
   const untrackedPaths = paths(untracked);
-  const tracked =
-    mode === 'staged'
-      ? diffEntries(staged)
-      : mode === 'unstaged'
-        ? diffEntries(unstaged)
-        : all === null
-          ? [...diffEntries(staged), ...diffEntries(unstaged)].map((entry) => ({
-              ...entry,
-              oldMode: null,
-              oldBlob: null,
-            }))
-          : diffEntries(all);
   const entries = new Map(tracked.map((entry) => [entry.path, entry]));
   if (mode !== 'staged') {
     for (const path of untrackedPaths) {

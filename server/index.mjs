@@ -1,6 +1,14 @@
 import { createServer } from 'node:http';
 import { serveAsset } from './assets.mjs';
-import { countChanges, findRepo, findRepos, findRoot, stageAll, undoStageAll } from './git.mjs';
+import {
+  countChanges,
+  findRepo,
+  findRepos,
+  findRoot,
+  mapLimit,
+  stageAll,
+  undoStageAll,
+} from './git.mjs';
 import { createSnapshots, serveDiff, serveFile } from './routes/diff.mjs';
 import { createEvents } from './routes/events.mjs';
 import { serveImage } from './routes/image.mjs';
@@ -38,16 +46,17 @@ function sendJson(response, value) {
   response.end(JSON.stringify(value));
 }
 
-async function serveRepos(response, { root, workspace, reveal }) {
-  const repos = workspace
-    ? await Promise.all(
-        (await findRepos(root)).map(async ({ name, path }) => ({
-          name,
-          path,
-          ...(await countChanges(path).catch(() => ({ changes: null }))),
-        })),
-      ).then((list) => list.sort((a, b) => Boolean(b.changes) - Boolean(a.changes)))
-    : [];
+async function serveRepos(response, { root, workspace, reveal, knownRepos }) {
+  const found = workspace ? await findRepos(root) : [];
+  knownRepos.clear();
+  for (const repo of found) knownRepos.set(repo.name, repo);
+  const repos = (
+    await mapLimit(found, 8, async ({ name, path }) => ({
+      name,
+      path,
+      ...(await countChanges(path).catch(() => ({ changes: null }))),
+    }))
+  ).sort((a, b) => Boolean(b.changes) - Boolean(a.changes));
   sendJson(response, { workspace: workspace ? root : null, repos, reveal });
 }
 
@@ -62,10 +71,13 @@ export async function startServer({
   const workspace = Boolean(repos);
   const snapshots = createSnapshots();
   const events = createEvents();
+  const knownRepos = new Map(repos?.map((repo) => [repo.name, repo]));
   async function repoRoot(url) {
     if (!workspace) return root;
-    const repo = await findRepo(root, url.searchParams.get('repo'));
+    const name = url.searchParams.get('repo');
+    const repo = knownRepos.get(name) ?? (await findRepo(root, name));
     if (!repo) throw Object.assign(new Error('Unknown repository'), { status: 400 });
+    knownRepos.set(repo.name, repo);
     return repo.path;
   }
   const server = createServer(async (request, response) => {
@@ -100,7 +112,7 @@ export async function startServer({
         return;
       }
       if (url.pathname === '/api/repos') {
-        await serveRepos(response, { root, workspace, reveal });
+        await serveRepos(response, { root, workspace, reveal, knownRepos });
         return;
       }
       if (url.pathname === '/api/diff') {

@@ -287,11 +287,11 @@ export class ReviewState {
     await this.reload();
   }
 
-  async reload() {
+  async reload({ repos = false } = {}) {
     if (this.workspace && !this.repo) return this.loadRepos();
     const currentRequest = ++this.request;
     this.loading = true;
-    const repos = this.workspace && this.loaded ? this.loadRepos() : null;
+    const refreshRepos = this.workspace && this.loaded;
     try {
       const params = new URLSearchParams({ mode: this.mode });
       if (this.workspace) params.set('repo', this.repo);
@@ -326,8 +326,9 @@ export class ReviewState {
       this.activeFile = this.files[0]?.path || null;
       await tick();
       this.updateActiveFile();
+      if (repos && refreshRepos) this.loadRepos();
     } catch (error) {
-      await repos;
+      if (refreshRepos) await this.loadRepos();
       if (currentRequest === this.request) this.toast(`Could not load diff: ${error.message}`);
     } finally {
       if (currentRequest === this.request) {
@@ -439,7 +440,7 @@ export class ReviewState {
           run: () => this.undoStageAll(params, snapshot),
         });
       }
-      if (changed) this.reload();
+      if (changed) this.reload({ repos: true });
     } catch (error) {
       this.toast(`Could not stage changes: ${error.message}`);
     } finally {
@@ -476,7 +477,7 @@ export class ReviewState {
       });
       if (!response.ok) throw new Error(await response.text());
       this.toast('Staging undone');
-      this.reload();
+      this.reload({ repos: true });
     } catch (error) {
       this.toast(`Could not undo staging: ${error.message}`);
     }
