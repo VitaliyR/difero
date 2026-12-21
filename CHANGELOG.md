@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.7.0](https://github.com/VitaliyR/difero/compare/difero-v1.6.2...difero-v1.7.0) (2026-12-21)
+
+
+### Features
+
+* worktrees ([10478b1](https://github.com/VitaliyR/difero/commit/10478b11d2dca690dabd7ec8e9b8bb5240249d54))
+
 ## [1.6.2](https://github.com/VitaliyR/difero/compare/difero-v1.6.1...difero-v1.6.2) (2026-12-09)
 
 
