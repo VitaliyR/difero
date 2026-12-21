@@ -21,6 +21,7 @@ const validModes = new Set(['all', 'base', 'staged', 'unstaged']);
 const initialMode = new URLSearchParams(window.location.search).get('mode');
 const initialBase = new URLSearchParams(window.location.search).get('base');
 const initialRepo = new URLSearchParams(window.location.search).get('repo');
+const initialWorktree = new URLSearchParams(window.location.search).get('worktree');
 const DIFF_STYLE_KEY = 'difero:diff-style';
 const initialDiffStyle = localStorage.getItem(DIFF_STYLE_KEY) === 'split' ? 'split' : 'unified';
 
@@ -33,9 +34,13 @@ export class ReviewState {
   root = $state('');
   workspace = $state('');
   repos = $state.raw([]);
+  worktrees = $state.raw([]);
   canReveal = $state(false);
   repo = $state(initialRepo || '');
-  loadedRepo = $state('');
+  worktree = $state(initialWorktree || '');
+  loadedTarget = $state.raw({});
+  multiple = $derived(Boolean(this.workspace) || this.worktrees.length > 1);
+  targets = $derived(reviewTargets(this.repos, this.worktrees));
   diffStyle = $state(initialDiffStyle);
   files = $state.raw([]);
   comments = $state.raw([]);
@@ -64,7 +69,7 @@ export class ReviewState {
   navigation = null;
   diffs = new Map();
   events = null;
-  eventsRepo = null;
+  eventsTarget = null;
   toastTimer;
 
   commentsFor(path) {
@@ -166,12 +171,10 @@ export class ReviewState {
   }
 
   loadOtherComments() {
-    this.otherComments = this.workspace
-      ? this.repos
-          .filter(({ path }) => path !== this.root)
-          .map(({ name, path }) => ({ name, root: path, comments: this.readComments(path) }))
-          .filter(({ comments }) => comments.length)
-      : [];
+    this.otherComments = this.targets
+      .filter(({ root }) => root !== this.root)
+      .map(({ name, root }) => ({ name, root, comments: this.readComments(root) }))
+      .filter(({ comments }) => comments.length);
   }
 
   loadCollapsedFiles() {
@@ -224,13 +227,22 @@ export class ReviewState {
       const result = await response.json();
       this.workspace = result.workspace || '';
       this.repos = result.repos;
+      this.worktrees = result.worktrees ?? [];
       this.canReveal = Boolean(result.reveal);
       this.loadOtherComments();
     } catch (error) {
       this.toast(`Could not load repositories: ${error.message}`);
       return;
     }
-    if (!this.workspace || this.repos.some(({ name }) => name === this.repo)) return;
+    if (!this.workspace || this.repos.some(({ name }) => name === this.repo)) {
+      if (!this.worktree || this.worktreeOptions().some(({ key }) => key === this.worktree)) return;
+      if (this.loaded) this.switchRepo(this.repo);
+      else {
+        this.updateUrl('worktree', '');
+        this.worktree = '';
+      }
+      return;
+    }
     const saved = localStorage.getItem(this.repoKey());
     const repo =
       this.repos.find(({ name }) => name === saved) ??
@@ -242,15 +254,31 @@ export class ReviewState {
       this.switchRepo(repo.name);
     } else {
       this.updateUrl('repo', repo.name);
+      this.updateUrl('worktree', '');
       this.repo = repo.name;
+      this.worktree = '';
     }
   }
 
-  watchChanges(repo) {
-    if (this.events && this.eventsRepo === repo) return;
+  worktreeOptions(repo = this.repo) {
+    return this.workspace
+      ? (this.repos.find(({ name }) => name === repo)?.worktrees ?? [])
+      : this.worktrees.filter(({ current }) => !current);
+  }
+
+  target(repo = this.repo, worktree = this.worktree) {
+    return { ...(this.workspace ? { repo } : {}), ...(worktree ? { worktree } : {}) };
+  }
+
+  targetName(root = this.root) {
+    return this.targets.find((target) => target.root === root)?.name ?? root.split('/').at(-1);
+  }
+
+  watchChanges(target) {
+    const params = new URLSearchParams(target);
+    if (this.events && this.eventsTarget === `${params}`) return;
     this.unwatchChanges();
-    const params = new URLSearchParams(this.workspace ? { repo } : {});
-    this.eventsRepo = repo;
+    this.eventsTarget = `${params}`;
     this.events = new EventSource(`/api/events?${params}`);
     this.events.onmessage = (event) => {
       this.latestVersion = JSON.parse(event.data).version;
@@ -260,7 +288,7 @@ export class ReviewState {
   unwatchChanges() {
     this.events?.close();
     this.events = null;
-    this.eventsRepo = null;
+    this.eventsTarget = null;
     this.latestVersion = '';
   }
 
@@ -268,8 +296,10 @@ export class ReviewState {
     this.unwatchChanges();
     this.request++;
     this.repo = '';
-    this.loadedRepo = '';
+    this.worktree = '';
+    this.loadedTarget = {};
     this.updateUrl('repo', '');
+    this.updateUrl('worktree', '');
     document.title = `Difero - ${this.workspace.split(/[\\/]/).filter(Boolean).slice(-2).join('/')}`;
     this.root = '';
     this.comments = [];
@@ -291,10 +321,10 @@ export class ReviewState {
     if (this.workspace && !this.repo) return this.loadRepos();
     const currentRequest = ++this.request;
     this.loading = true;
-    const refreshRepos = this.workspace && this.loaded;
+    const refreshRepos = this.multiple && this.loaded;
     try {
-      const params = new URLSearchParams({ mode: this.mode });
-      if (this.workspace) params.set('repo', this.repo);
+      const target = this.target();
+      const params = new URLSearchParams({ mode: this.mode, ...target });
       if (this.mode === 'base' && this.base) params.set('base', this.base);
       const response = await fetch(`/api/diff?${params}`, { cache: 'no-store' });
       if (!response.ok) throw new Error(await response.text());
@@ -315,9 +345,9 @@ export class ReviewState {
       if (currentRequest !== this.request) return;
       this.snapshot = result.snapshot;
       this.loadedMode = result.mode;
-      this.loadedRepo = this.workspace ? params.get('repo') : '';
+      this.loadedTarget = target;
       this.loadedVersion = result.version;
-      this.watchChanges(this.loadedRepo);
+      this.watchChanges(target);
       this.loadedBase = result.base || '';
       this.branches = result.branches || [];
       if (result.mode === 'base') this.base = result.base || '';
@@ -361,15 +391,17 @@ export class ReviewState {
     this.reload();
   }
 
-  setRepo(repo) {
-    if (this.repo === repo) return;
-    localStorage.setItem(this.repoKey(), repo);
-    this.switchRepo(repo);
+  setRepo(repo, worktree = '') {
+    if (this.repo === repo && this.worktree === worktree) return;
+    if (this.workspace) localStorage.setItem(this.repoKey(), repo);
+    this.switchRepo(repo, worktree);
   }
 
-  switchRepo(repo) {
+  switchRepo(repo, worktree = '') {
     this.repo = repo;
+    this.worktree = worktree;
     this.updateUrl('repo', repo);
+    this.updateUrl('worktree', worktree);
     this.base = '';
     this.updateUrl('base', '');
     this.draft = null;
@@ -382,7 +414,7 @@ export class ReviewState {
   // scope 'all' includes the workspace's other repositories; 'repo' only the current one.
   async copyComments({ clear, scope = 'all' }) {
     const current = {
-      name: this.repos.find(({ path }) => path === this.root)?.name ?? this.loadedRepo,
+      name: this.targetName(),
       root: this.root,
       comments: this.comments,
     };
@@ -390,10 +422,11 @@ export class ReviewState {
       .filter(({ comments }) => comments.length)
       .sort((a, b) => a.name.localeCompare(b.name));
     if (!groups.length) return;
-    // In a workspace each repository's comments sit under its folder name.
-    const text = this.workspace
-      ? groups.map(({ name, comments }) => `${name}/\n${formatComments(comments)}`).join('\n\n')
-      : formatComments(groups[0].comments);
+    // Comments from more than one repository or worktree sit under its name.
+    const text =
+      this.workspace || groups.length > 1
+        ? groups.map(({ name, comments }) => `${name}/\n${formatComments(comments)}`).join('\n\n')
+        : formatComments(groups[0].comments);
     try {
       await navigator.clipboard.writeText(text);
       if (clear) {
@@ -424,14 +457,13 @@ export class ReviewState {
 
   async stageAll() {
     if (this.staging || (this.workspace && !this.repo)) return;
-    const repo = this.repo;
-    const params = new URLSearchParams(this.workspace ? { repo } : {});
+    const params = new URLSearchParams(this.target());
     this.staging = true;
     try {
       const response = await fetch(`/api/stage?${params}`, { method: 'POST' });
       if (!response.ok) throw new Error(await response.text());
       const { changed, ...snapshot } = await response.json();
-      const where = this.workspace ? ` in ${repo}` : '';
+      const where = this.multiple ? ` in ${this.targetName()}` : '';
       if (!changed) this.toast(`Nothing to stage${where}`);
       else if (!snapshot.before || !snapshot.after) this.toast(`Staged all changes${where}`);
       else {
@@ -449,7 +481,7 @@ export class ReviewState {
   }
 
   async revealFile(path) {
-    const params = new URLSearchParams({ path, ...(this.workspace ? { repo: this.repo } : {}) });
+    const params = new URLSearchParams({ path, ...this.target() });
     try {
       const response = await fetch(`/api/reveal?${params}`, { method: 'POST' });
       if (!response.ok) throw new Error(await response.text());
@@ -626,6 +658,27 @@ export class ReviewState {
     this.unwatchChanges();
     clearTimeout(this.toastTimer);
   }
+}
+
+function reviewTargets(repos, worktrees) {
+  if (repos.length) {
+    return repos.flatMap((repo) => [
+      { name: repo.name, root: repo.path, repo: repo.name, worktree: '' },
+      ...repo.worktrees.map(({ key, path }) => ({
+        name: `${repo.name}@${key}`,
+        root: path,
+        repo: repo.name,
+        worktree: key,
+      })),
+    ]);
+  }
+  const main = (worktrees.find((item) => item.main) ?? worktrees[0])?.path.split('/').at(-1);
+  return worktrees.map(({ key, path, main: isMain, current }) => ({
+    name: isMain ? main : `${main}@${key}`,
+    root: path,
+    repo: '',
+    worktree: current ? '' : key,
+  }));
 }
 
 // Reuses unchanged arrays so only diffs whose comments changed re-render.

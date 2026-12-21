@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -629,6 +629,115 @@ test('copying comments in a folder of repositories includes every repository', a
   await page.keyboard.press('Shift+c');
   assert.equal(await page.evaluate(() => navigator.clipboard.readText()), 'api/\napi.txt:1 api');
   assert.equal(await button.innerText(), 'Copy & clear all comments · 1');
+});
+
+async function makeWorktrees(outer) {
+  const main = join(outer, 'app');
+  await mkdir(main);
+  git(main, 'init', '-q', '-b', 'main');
+  git(main, 'config', 'user.email', 'test@example.com');
+  git(main, 'config', 'user.name', 'Test');
+  git(main, 'config', 'commit.gpgsign', 'false');
+  await writeFile(join(main, 'a.txt'), 'a\n');
+  git(main, 'add', '.');
+  git(main, 'commit', '-qm', 'initial');
+  git(main, 'worktree', 'add', '-q', '-b', 'feat', join(outer, 'app-feat'));
+  await writeFile(join(main, 'main.txt'), 'main\n');
+  await writeFile(join(outer, 'app-feat', 'feat.txt'), 'feat\n');
+  return main;
+}
+
+test('worktrees sit under their repository in a folder and copy under their own name', async (t) => {
+  const outer = await realpath(await mkdtemp(join(tmpdir(), 'difero-browser-worktrees-')));
+  t.after(() => rm(outer, { recursive: true, force: true }));
+  const main = await makeWorktrees(outer);
+
+  const { server, url } = await startServer({ cwd: outer, assetsDir });
+  t.after(() => closeServer(server));
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const context = await browser.newContext({
+    viewport: { width: 1440, height: 900 },
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
+  const page = await context.newPage();
+  await page.goto(url);
+  await page.locator('.file-row[data-path="main.txt"]').waitFor();
+  assert.deepEqual(
+    await page
+      .locator('#repo-list .repo-row')
+      .evaluateAll((rows) => rows.map((row) => row.dataset.worktree ?? row.dataset.repo)),
+    ['app', 'main', 'feat'],
+  );
+
+  await page.locator('.repo-row[data-worktree="feat"]').click();
+  await page.locator('.file-row[data-path="feat.txt"]').waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('worktree'), 'feat');
+  assert.equal(await page.locator('.repo-name').innerText(), 'app@feat');
+  assert.equal(await page.locator('.repo-row.active').getAttribute('data-worktree'), 'feat');
+
+  await page.evaluate(
+    ({ main, feat }) => {
+      for (const [root, path] of [
+        [main, 'main.txt'],
+        [feat, 'feat.txt'],
+      ]) {
+        const comment = { id: path, path, line: 1, side: 'additions', text: 'note' };
+        localStorage.setItem(`difero:comments:${root}`, JSON.stringify([comment]));
+      }
+    },
+    { main, feat: join(outer, 'app-feat') },
+  );
+  await page.reload();
+  await page.locator('.file-row[data-path="feat.txt"]').waitFor();
+  await page.locator('.copy-button').click({ modifiers: ['Alt'] });
+  assert.equal(
+    await page.evaluate(() => navigator.clipboard.readText()),
+    'app/\nmain.txt:1 note\n\napp@feat/\nfeat.txt:1 note',
+  );
+
+  await page.getByRole('button', { name: 'Hide worktrees of app' }).click();
+  assert.equal(await page.locator('.repo-row[data-worktree]').count(), 0);
+  assert.equal(await page.locator('.repo-row.active').getAttribute('data-repo'), 'app');
+  await page.locator('.repo-row[data-repo="app"]:not([data-worktree])').click();
+  await page.locator('.file-row[data-path="main.txt"]').waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('worktree'), null);
+  assert.equal(await page.locator('.repo-row.active').getAttribute('data-worktree'), 'main');
+  assert.equal(await page.locator('.repo-row[data-worktree="feat"]').count(), 1);
+  await page.locator('.repo-row[data-repo="app"]:not([data-worktree])').click();
+  assert.equal(await page.locator('.repo-row[data-worktree]').count(), 0);
+  assert.equal(new URL(page.url()).searchParams.get('worktree'), null);
+  await page.getByLabel('Filter repositories and files').fill('fea');
+  assert.equal(await page.locator('.repo-row[data-worktree="feat"]').count(), 1);
+});
+
+test('a repository with worktrees lists them flat and switches between them', async (t) => {
+  const outer = await realpath(await mkdtemp(join(tmpdir(), 'difero-browser-worktrees-')));
+  t.after(() => rm(outer, { recursive: true, force: true }));
+  await makeWorktrees(outer);
+
+  const { server, url } = await startServer({ cwd: join(outer, 'app-feat'), assetsDir });
+  t.after(() => closeServer(server));
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto(url);
+  await page.locator('.file-row[data-path="feat.txt"]').waitFor();
+  assert.deepEqual(
+    await page
+      .locator('#worktree-list .repo-row')
+      .evaluateAll((rows) => rows.map((row) => [row.dataset.worktree, row.ariaPressed])),
+    [
+      ['main', 'false'],
+      ['feat', 'true'],
+    ],
+  );
+  await page.locator('.repo-row[data-worktree="main"]').click();
+  await page.locator('.file-row[data-path="main.txt"]').waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('worktree'), 'main');
+  await page.locator('.repo-row[data-worktree="feat"]').click();
+  await page.locator('.file-row[data-path="feat.txt"]').waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('worktree'), null);
 });
 
 test('a small change in a large file starts expanded', async (t) => {

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createServer } from 'node:net';
-import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -331,8 +331,134 @@ test('a repository is served directly, without the repository list', async (t) =
   assert.deepEqual(await (await fetch(`${base}/api/repos`)).json(), {
     workspace: null,
     repos: [],
+    worktrees: [],
     reveal: false,
   });
+});
+
+async function makeCommittedRepo(root) {
+  execFileSync('git', ['init', '-q', '-b', 'main', root]);
+  for (const [key, value] of [
+    ['user.email', 'test@example.com'],
+    ['user.name', 'Test'],
+    ['commit.gpgsign', 'false'],
+  ])
+    execFileSync('git', ['-C', root, 'config', key, value]);
+  await writeFile(join(root, 'a.txt'), 'a\n');
+  execFileSync('git', ['-C', root, 'add', '.']);
+  execFileSync('git', ['-C', root, 'commit', '-qm', 'initial']);
+}
+
+test('a folder lists each repository with its worktrees and serves them by key', async (t) => {
+  const outer = await realpath(await mkdtemp(join(tmpdir(), 'difero-worktrees-')));
+  t.after(() => rm(outer, { recursive: true, force: true }));
+  const parent = join(outer, 'workspace');
+  const api = join(parent, 'api');
+  await mkdir(parent);
+  await makeCommittedRepo(api);
+  const git = (...args) => execFileSync('git', ['-C', api, ...args], { stdio: 'pipe' });
+  git('worktree', 'add', '-q', '-b', 'sibling', join(parent, 'api-sibling'));
+  git('worktree', 'add', '-q', '-b', 'away', join(outer, 'away'));
+  git('worktree', 'add', '-q', '-b', 'gone', join(outer, 'gone'));
+  await rm(join(outer, 'gone'), { recursive: true });
+  await writeFile(join(outer, 'away', 'away.txt'), 'away\n');
+
+  const { server } = await startServer({ cwd: parent, assetsDir: parent });
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const listing = await (await fetch(`${base}/api/repos`)).json();
+  assert.deepEqual(
+    listing.repos.map(({ name, branch, worktrees }) => [
+      name,
+      branch,
+      worktrees.map(({ key, path, main, changes }) => [key, path, main, changes]),
+    ]),
+    [
+      [
+        'api',
+        'main',
+        [
+          ['away', join(outer, 'away'), false, 1],
+          ['sibling', join(parent, 'api-sibling'), false, 0],
+        ],
+      ],
+    ],
+  );
+  const diff = await (await fetch(`${base}/api/diff?mode=all&repo=api&worktree=away`)).json();
+  assert.equal(diff.root, join(outer, 'away'));
+  assert.deepEqual(
+    diff.files.map(({ path }) => path),
+    ['away.txt'],
+  );
+  for (const worktree of ['gone', 'missing', '../away']) {
+    const response = await fetch(`${base}/api/diff?mode=all&repo=api&worktree=${worktree}`);
+    assert.equal(response.status, 400);
+  }
+});
+
+test('a repository with worktrees lists them all, marking the current one', async (t) => {
+  const outer = await realpath(await mkdtemp(join(tmpdir(), 'difero-worktrees-')));
+  t.after(() => rm(outer, { recursive: true, force: true }));
+  const main = join(outer, 'main');
+  await makeCommittedRepo(main);
+  execFileSync('git', ['-C', main, 'worktree', 'add', '-q', '-b', 'feat', join(outer, 'feat')]);
+  execFileSync('git', ['-C', main, 'worktree', 'add', '-q', '--detach', join(outer, 'loose')]);
+  await writeFile(join(main, 'main.txt'), 'main\n');
+
+  const { server } = await startServer({ cwd: join(outer, 'feat'), assetsDir: outer });
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const head = execFileSync('git', ['-C', main, 'rev-parse', '--short=7', 'HEAD'], {
+    encoding: 'utf8',
+  }).trim();
+  const { worktrees } = await (await fetch(`${base}/api/repos`)).json();
+  assert.deepEqual(
+    worktrees.map(({ key, main, current = false, changes }) => [key, main, current, changes]),
+    [
+      ['main', true, false, 1],
+      ['feat', false, true, 0],
+      [`detached@${head}`, false, false, 0],
+    ],
+  );
+  const diff = await (await fetch(`${base}/api/diff?mode=all&worktree=main`)).json();
+  assert.equal(diff.root, main);
+  assert.equal(diff.cwd, main);
+  assert.deepEqual(
+    diff.files.map(({ path }) => path),
+    ['main.txt'],
+  );
+});
+
+test('the events stream of a worktree reports staging and commits', async (t) => {
+  const outer = await realpath(await mkdtemp(join(tmpdir(), 'difero-worktrees-')));
+  t.after(() => rm(outer, { recursive: true, force: true }));
+  const main = join(outer, 'main');
+  const feat = join(outer, 'feat');
+  await makeCommittedRepo(main);
+  execFileSync('git', ['-C', main, 'worktree', 'add', '-q', '-b', 'feat', feat]);
+  await writeFile(join(feat, 'a.txt'), 'changed\n');
+  const { server } = await startServer({ cwd: feat, assetsDir: outer });
+  t.after(() => server.close());
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/events`);
+  const versions = [];
+  const reading = (async () => {
+    for await (const chunk of response.body.pipeThrough(new TextDecoderStream())) {
+      for (const [, data] of chunk.matchAll(/^data: (.*)\n\n/gm)) {
+        versions.push(JSON.parse(data).version);
+      }
+    }
+  })();
+  t.after(() => reading.catch(() => {}));
+  const waitFor = async (count) => {
+    while (versions.length < count) await delay(20);
+  };
+
+  await waitFor(1);
+  execFileSync('git', ['-C', feat, 'add', '.']);
+  await waitFor(2);
+  execFileSync('git', ['-C', feat, 'commit', '-qm', 'feat']);
+  await waitFor(3);
+  assert.equal(new Set(versions).size, 3);
 });
 
 test('a folder without repositories fails to start', async (t) => {

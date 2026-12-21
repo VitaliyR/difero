@@ -1,5 +1,5 @@
 import { watch } from 'node:fs';
-import { changeVersion } from '../git.mjs';
+import { changeVersion, outsideGitDirs } from '../git.mjs';
 
 const DEBOUNCE_MS = 250;
 const KEEPALIVE_MS = 25_000;
@@ -10,7 +10,8 @@ function createWatcher(root, onEmpty) {
   let timer = null;
   let running = null;
   let dirty = false;
-  let watcher = null;
+  let watchers = [];
+  let closed = false;
 
   function send(response) {
     if (version) response.write(`data: ${JSON.stringify({ version })}\n\n`);
@@ -44,12 +45,29 @@ function createWatcher(root, onEmpty) {
     timer = setTimeout(refresh, DEBOUNCE_MS);
   }
 
-  try {
-    watcher = watch(root, { recursive: true }, schedule);
-    watcher.on('error', () => watcher.close());
-  } catch {
-    watcher = null;
+  function watchDir(path, recursive) {
+    try {
+      const watcher = watch(path, { recursive }, schedule);
+      watcher.on('error', () => watcher.close());
+      watchers.push(watcher);
+    } catch {
+      return;
+    }
   }
+
+  function unwatch() {
+    closed = true;
+    for (const watcher of watchers) watcher.close();
+    watchers = [];
+  }
+
+  watchDir(root, true);
+  outsideGitDirs(root).then(
+    (dirs) => {
+      if (!closed) for (const { path, recursive } of dirs) watchDir(path, recursive);
+    },
+    () => {},
+  );
   const ready = refresh(false);
 
   return {
@@ -62,12 +80,12 @@ function createWatcher(root, onEmpty) {
       clients.delete(response);
       if (clients.size) return;
       clearTimeout(timer);
-      watcher?.close();
+      unwatch();
       onEmpty();
     },
     close() {
       clearTimeout(timer);
-      watcher?.close();
+      unwatch();
       for (const response of clients) response.end();
     },
   };

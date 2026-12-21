@@ -8,6 +8,7 @@
 
   let {
     root,
+    name: repoName,
     mode,
     base,
     branches,
@@ -32,7 +33,6 @@
     { id: 'unstaged', label: 'Unstaged', key: '3' },
     { id: 'base', label: 'Base', key: '4' },
   ];
-  let repoName = $derived(root.split('/').at(-1));
   let modeLabel = $derived(modes.find((tab) => tab.id === mode)?.label);
 
   let repoOnly = $derived(workspace && modifierKeys.shift);

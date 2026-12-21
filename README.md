@@ -30,6 +30,13 @@ repositories. Pick one to review it as if difero had been started there. Each
 repository keeps its own comments, and the number beside it is how many files it
 has changed. Only direct subfolders are checked.
 
+Repositories with [worktrees](https://git-scm.com/docs/git-worktree) list them
+too, wherever they are on disk. In a folder of repositories they sit under their
+repository, named by branch, and a worktree found in the folder is shown there
+rather than as a repository of its own. In a single repository the sidebar lists
+every worktree, with the one difero was started in selected. Worktrees whose
+folder was deleted are hidden.
+
 When developing this checkout:
 
 ```sh
@@ -163,7 +170,7 @@ A few things to keep in mind:
 | `K`     | Go to previous file                                         |
 | `C`     | Copy and clear comments                                     |
 | `Alt+C` | Copy comments without clearing                              |
-| `Shift` | With `C`/`Alt+C`, only the current repository (multi-repo)  |
+| `Shift` | With `C`/`Alt+C`, only the current repository or worktree   |
 | `?`     | Show all shortcuts                                          |
 
 Base suggests the remote default branch, then `main` or `master`. Select another
@@ -184,7 +191,8 @@ In a folder of repositories, comments stay with their repository when you
 switch, and copying includes every repository's comments, each group under its
 folder name (`repo/` followed by its `path:line comment` lines). Hold **Shift**
 to copy only the current repository. The button label follows the held modifiers
-so it always shows what a click does.
+so it always shows what a click does. Worktrees work the same way, each with its
+own comments, grouped under `repo@branch/`.
 
 The sidebar groups files by folder and can be resized by dragging its right
 edge. Click a file heading to collapse its diff; files over 500 lines start

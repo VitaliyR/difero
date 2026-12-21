@@ -17,7 +17,7 @@
   let sidebarWidth = $state(270);
   let shortcutsOpen = $state(false);
   let sidebarOpen = $state(false);
-  let repoName = $derived(review.root.split('/').at(-1));
+  let repoName = $derived(review.root && review.targetName());
 
   onMount(() => {
     review.start();
@@ -81,7 +81,8 @@
   loading={review.loading}
   stale={review.stale}
   staging={review.staging}
-  workspace={Boolean(review.workspace)}
+  name={repoName}
+  workspace={review.multiple}
   commentCount={review.comments.length}
   otherCommentCount={review.otherComments.reduce((sum, { comments }) => sum + comments.length, 0)}
   onModeChange={(mode) => review.setMode(mode)}
@@ -117,10 +118,12 @@
     <Sidebar
       workspace={review.workspace}
       repos={review.repos}
+      worktrees={review.worktrees}
       repo={review.repo}
-      onSelectRepo={(name) => {
+      worktree={review.worktree}
+      onSelectRepo={(name, worktree) => {
         sidebarOpen = false;
-        review.setRepo(name);
+        review.setRepo(name, worktree);
       }}
       files={review.files}
       loaded={review.loaded}
@@ -167,7 +170,7 @@
           mode={review.loadedMode}
           diffStyle={review.diffStyle}
           base={review.loadedBase}
-          repo={review.loadedRepo}
+          target={review.loadedTarget}
           collapsed={review.isFileCollapsed(file)}
           comments={review.commentsFor(file.path)}
           draft={review.draftFor(file.path)}

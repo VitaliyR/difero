@@ -18,7 +18,7 @@
     mode,
     diffStyle,
     base,
-    repo,
+    target,
     collapsed,
     canReveal,
     comments,
@@ -35,7 +35,7 @@
   } = $props();
 
   function imageUrl(side) {
-    return `/api/image?${new URLSearchParams({ mode, path: file.path, side, ...(base ? { base } : {}), ...(repo ? { repo } : {}) })}`;
+    return `/api/image?${new URLSearchParams({ mode, path: file.path, side, ...(base ? { base } : {}), ...target })}`;
   }
 
   let isSvg = $derived(file.path.toLowerCase().endsWith('.svg') && !file.binary && !file.tooLarge);

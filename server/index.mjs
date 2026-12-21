@@ -1,3 +1,4 @@
+import { realpath } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { serveAsset } from './assets.mjs';
 import {
@@ -5,6 +6,7 @@ import {
   findRepo,
   findRepos,
   findRoot,
+  listWorktrees,
   mapLimit,
   stageAll,
   undoStageAll,
@@ -46,18 +48,79 @@ function sendJson(response, value) {
   response.end(JSON.stringify(value));
 }
 
-async function serveRepos(response, { root, workspace, reveal, knownRepos }) {
-  const found = workspace ? await findRepos(root) : [];
+async function withCounts(entries) {
+  const counts = await mapLimit(entries, 8, ({ path }) =>
+    countChanges(path).catch(() => ({ changes: null })),
+  );
+  return entries.map((entry, index) => ({ ...entry, ...counts[index] }));
+}
+
+function hasChanges({ changes, worktrees = [] }) {
+  return Boolean(changes) || worktrees.some(({ changes }) => changes);
+}
+
+// Each repository of a folder lists its other worktrees, wherever they are. A worktree that sits
+// in the folder too is listed under its repository instead of on its own.
+async function workspaceRepos(root) {
+  const found = await mapLimit(await findRepos(root), 8, async (repo) => ({
+    ...repo,
+    realPath: await realpath(repo.path).catch(() => repo.path),
+    worktrees: await listWorktrees(repo.path).catch(() => []),
+  }));
+  const groups = new Map();
+  for (const repo of found) {
+    const id = repo.worktrees[0]?.path ?? repo.realPath;
+    groups.set(id, [...(groups.get(id) ?? []), repo]);
+  }
+  return [...groups.values()].map((members) => {
+    const head =
+      members.find(
+        ({ realPath, worktrees }) => worktrees[0]?.main && worktrees[0].path === realPath,
+      ) ?? members[0];
+    const self = head.worktrees.find(({ path }) => path === head.realPath);
+    return {
+      name: head.name,
+      path: head.path,
+      key: self?.key ?? null,
+      branch: self?.branch ?? null,
+      main: self?.main ?? true,
+      worktrees: head.worktrees.filter(({ path }) => path !== head.realPath),
+    };
+  });
+}
+
+async function singleWorktrees(root) {
+  const worktrees = await listWorktrees(root).catch(() => []);
+  if (worktrees.length < 2) return [];
+  const self = await realpath(root).catch(() => root);
+  return worktrees.map((worktree) =>
+    worktree.path === self ? { ...worktree, path: root, current: true } : worktree,
+  );
+}
+
+async function serveRepos(response, { root, workspace, reveal, knownRepos, knownWorktrees }) {
+  knownWorktrees.clear();
+  if (!workspace) {
+    const worktrees = await withCounts(await singleWorktrees(root));
+    for (const { key, path } of worktrees) knownWorktrees.set(`${root}\0${key}`, path);
+    sendJson(response, { workspace: null, repos: [], worktrees, reveal });
+    return;
+  }
+  const found = await workspaceRepos(root);
   knownRepos.clear();
-  for (const repo of found) knownRepos.set(repo.name, repo);
-  const repos = (
-    await mapLimit(found, 8, async ({ name, path }) => ({
-      name,
-      path,
-      ...(await countChanges(path).catch(() => ({ changes: null }))),
-    }))
-  ).sort((a, b) => Boolean(b.changes) - Boolean(a.changes));
-  sendJson(response, { workspace: workspace ? root : null, repos, reveal });
+  for (const repo of found) {
+    knownRepos.set(repo.name, repo);
+    for (const { key, path } of repo.worktrees) knownWorktrees.set(`${repo.path}\0${key}`, path);
+  }
+  const counted = await withCounts(found.flatMap((repo) => [repo, ...repo.worktrees]));
+  let next = 0;
+  const repos = found
+    .map((repo) => {
+      const counts = counted[next++];
+      return { ...counts, worktrees: repo.worktrees.map(() => counted[next++]) };
+    })
+    .sort((a, b) => hasChanges(b) - hasChanges(a));
+  sendJson(response, { workspace: root, repos, worktrees: [], reveal });
 }
 
 export async function startServer({
@@ -72,6 +135,7 @@ export async function startServer({
   const snapshots = createSnapshots();
   const events = createEvents();
   const knownRepos = new Map(repos?.map((repo) => [repo.name, repo]));
+  const knownWorktrees = new Map();
   async function repoRoot(url) {
     if (!workspace) return root;
     const name = url.searchParams.get('repo');
@@ -79,6 +143,17 @@ export async function startServer({
     if (!repo) throw Object.assign(new Error('Unknown repository'), { status: 400 });
     knownRepos.set(repo.name, repo);
     return repo.path;
+  }
+  async function targetRoot(url) {
+    const repo = await repoRoot(url);
+    const key = url.searchParams.get('worktree');
+    if (!key) return repo;
+    const known = knownWorktrees.get(`${repo}\0${key}`);
+    if (known) return known;
+    const worktree = (await listWorktrees(repo)).find((item) => item.key === key);
+    if (!worktree) throw Object.assign(new Error('Unknown worktree'), { status: 400 });
+    knownWorktrees.set(`${repo}\0${key}`, worktree.path);
+    return worktree.path;
   }
   const server = createServer(async (request, response) => {
     try {
@@ -89,11 +164,11 @@ export async function startServer({
           return;
         }
         if (url.pathname === '/api/stage') {
-          sendJson(response, await stageAll(await repoRoot(url)));
+          sendJson(response, await stageAll(await targetRoot(url)));
           return;
         }
         if (url.pathname === '/api/stage/undo') {
-          await undoStageAll(await repoRoot(url), await readJson(request));
+          await undoStageAll(await targetRoot(url), await readJson(request));
           response.writeHead(204).end();
           return;
         }
@@ -103,7 +178,7 @@ export async function startServer({
           response.writeHead(403).end('Forbidden');
           return;
         }
-        await revealFile(await repoRoot(url), url.searchParams.get('path'));
+        await revealFile(await targetRoot(url), url.searchParams.get('path'));
         response.writeHead(204).end();
         return;
       }
@@ -112,16 +187,17 @@ export async function startServer({
         return;
       }
       if (url.pathname === '/api/repos') {
-        await serveRepos(response, { root, workspace, reveal, knownRepos });
+        await serveRepos(response, { root, workspace, reveal, knownRepos, knownWorktrees });
         return;
       }
       if (url.pathname === '/api/diff') {
-        const repo = await repoRoot(url);
-        await serveDiff(response, url, { root: repo, cwd: workspace ? repo : cwd, snapshots });
+        const target = await targetRoot(url);
+        const selected = workspace || url.searchParams.has('worktree');
+        await serveDiff(response, url, { root: target, cwd: selected ? target : cwd, snapshots });
         return;
       }
       if (url.pathname === '/api/events') {
-        await events.serve(response, await repoRoot(url));
+        await events.serve(response, await targetRoot(url));
         return;
       }
       if (url.pathname === '/api/file') {
@@ -129,7 +205,7 @@ export async function startServer({
         return;
       }
       if (url.pathname === '/api/image') {
-        await serveImage(response, url, { root: await repoRoot(url) });
+        await serveImage(response, url, { root: await targetRoot(url) });
         return;
       }
       await serveAsset(response, url, assetsDir);

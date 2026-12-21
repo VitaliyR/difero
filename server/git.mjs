@@ -1,7 +1,7 @@
 import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFile, readdir, lstat, readlink, stat } from 'node:fs/promises';
-import { extname, join } from 'node:path';
+import { readFile, readdir, lstat, readlink, realpath, stat } from 'node:fs/promises';
+import { basename, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -40,6 +40,28 @@ export async function findRoot(cwd) {
   return root.trim();
 }
 
+function isInside(dir, path) {
+  const rel = relative(dir, path);
+  return !rel || (!rel.startsWith('..') && !isAbsolute(rel));
+}
+
+// Git folders a worktree keeps outside its root: its own HEAD and index, and the shared refs.
+export async function outsideGitDirs(root) {
+  const output = await git(root, ['rev-parse', '--absolute-git-dir', '--git-common-dir'], {
+    encoding: 'utf8',
+  });
+  const [gitDir, commonDir] = output.trim().split('\n');
+  const common = resolve(root, commonDir);
+  return [
+    { path: gitDir, recursive: false },
+    { path: common, recursive: false },
+    { path: join(common, 'refs'), recursive: true },
+  ].filter(
+    ({ path }, index, all) =>
+      !isInside(root, path) && all.findIndex((item) => item.path === path) === index,
+  );
+}
+
 const SKIPPED_DIRS = new Set(['node_modules']);
 
 function isRepoName(name) {
@@ -70,6 +92,55 @@ export async function findRepos(dir) {
   );
   const repos = await mapLimit(candidates, 8, ({ name }) => findRepo(dir, name));
   return repos.filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+}
+
+async function hasLinkedWorktrees(root) {
+  try {
+    if ((await stat(join(root, '.git'))).isFile()) return true;
+    return (await readdir(join(root, '.git', 'worktrees'))).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+// Worktrees of a repository that are checked out and still on disk, the main one first, or none
+// when the repository has no others. Each key names it by branch, or by commit when detached.
+export async function listWorktrees(root) {
+  if (!(await hasLinkedWorktrees(root))) return [];
+  const output = await git(root, ['worktree', 'list', '--porcelain'], { encoding: 'utf8' });
+  const records = output
+    .split('\n\n')
+    .filter(Boolean)
+    .map((record, index) => {
+      const fields = new Map(
+        record.split('\n').map((line) => {
+          const space = line.indexOf(' ');
+          return space === -1 ? [line, ''] : [line.slice(0, space), line.slice(space + 1)];
+        }),
+      );
+      return {
+        path: fields.get('worktree'),
+        branch: fields.get('branch')?.replace(/^refs\/heads\//, '') ?? null,
+        head: fields.get('HEAD') ?? '',
+        main: index === 0,
+        skip: fields.has('bare') || fields.has('prunable'),
+      };
+    })
+    .filter(({ path, skip }) => path && !skip);
+  const present = await mapLimit(records, 8, async (record) => {
+    try {
+      return { ...record, path: await realpath(record.path) };
+    } catch {
+      return null;
+    }
+  });
+  const keys = new Set();
+  return present.filter(Boolean).map(({ path, branch, head, main }) => {
+    let key = branch ?? `detached@${head.slice(0, 7)}`;
+    if (keys.has(key)) key = `${key}:${basename(path)}`;
+    keys.add(key);
+    return { key, path, branch, main };
+  });
 }
 
 export async function countChanges(root) {

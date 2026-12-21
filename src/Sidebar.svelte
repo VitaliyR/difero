@@ -1,5 +1,6 @@
 <script>
   import { treeRows } from './review.js';
+  import branchIcon from './assets/branch.svg';
   import folderIcon from './assets/folder.svg';
   import plusIcon from './assets/plus.svg';
   import { tooltip } from './tooltip.js';
@@ -7,7 +8,9 @@
   let {
     workspace,
     repos,
+    worktrees,
     repo,
+    worktree,
     onSelectRepo,
     files,
     loaded,
@@ -22,9 +25,70 @@
 
   let rows = $derived(treeRows(files, collapsedFolders, search));
   let workspaceName = $derived(workspace.split(/[\\/]/).filter(Boolean).at(-1) ?? workspace);
+  let query = $derived(search.toLowerCase());
   let visibleRepos = $derived(
-    repos.filter(({ name }) => name.toLowerCase().includes(search.toLowerCase())),
+    repos.flatMap((item) => {
+      const children = repoWorktrees(item);
+      if (item.name.toLowerCase().includes(query)) return [{ ...item, shown: children }];
+      const shown = children.filter(({ key }) => key.toLowerCase().includes(query));
+      return shown.length ? [{ ...item, shown }] : [];
+    }),
   );
+  let visibleWorktrees = $derived(worktrees.filter(({ key }) => key.toLowerCase().includes(query)));
+  let nested = $derived(repos.some((item) => item.worktrees.length));
+  let filterLabel = $derived(
+    workspace
+      ? 'Filter repositories and files'
+      : worktrees.length > 1
+        ? 'Filter worktrees and files'
+        : 'Filter files',
+  );
+
+  let expandedKey = $derived(`difero:expanded-worktrees:${workspace}`);
+  let expanded = $state.raw({});
+  $effect(() => {
+    try {
+      expanded = JSON.parse(sessionStorage.getItem(expandedKey) || '{}');
+    } catch {
+      expanded = {};
+    }
+  });
+
+  function isExpanded(item) {
+    if (query) return true;
+    return (
+      expanded[item.name] ?? (item.name === repo || item.worktrees.some(({ changes }) => changes))
+    );
+  }
+
+  function repoWorktrees(item) {
+    if (!item.worktrees.length) return [];
+    const self = { ...item, key: item.key ?? item.name, select: '' };
+    const others = item.worktrees.map((child) => ({ ...child, select: child.key }));
+    return self.main
+      ? [self, ...others]
+      : [...others.filter(({ main }) => main), self, ...others.filter(({ main }) => !main)];
+  }
+
+  function totalChanges(item) {
+    const all = [item, ...item.worktrees];
+    const sum = (field) => all.reduce((total, entry) => total + (entry[field] ?? 0), 0);
+    return { changes: sum('changes'), staged: sum('staged'), unstaged: sum('unstaged') };
+  }
+
+  function setExpanded(item, open) {
+    expanded = { ...expanded, [item.name]: open };
+    sessionStorage.setItem(expandedKey, JSON.stringify(expanded));
+  }
+
+  function selectRepo(item) {
+    if (item.worktrees.length && !query && isExpanded(item)) {
+      setExpanded(item, false);
+      return;
+    }
+    if (item.worktrees.length) setExpanded(item, true);
+    onSelectRepo(item.name, '');
+  }
   let additions = $derived(files.reduce((total, file) => total + file.additions, 0));
   let deletions = $derived(files.reduce((total, file) => total + file.deletions, 0));
 
@@ -46,12 +110,40 @@
     <input
       id="file-search"
       type="search"
-      placeholder={workspace ? 'Filter repositories and files' : 'Filter files'}
-      aria-label={workspace ? 'Filter repositories and files' : 'Filter files'}
+      placeholder={filterLabel}
+      aria-label={filterLabel}
       value={search}
       oninput={(event) => onSearch(event.currentTarget.value)}
     />
   </div>
+  {#snippet changeCount(item)}
+    {#if item.changes}
+      <span class="repo-changes" aria-label={`${item.staged} staged, ${item.unstaged} unstaged`}>
+        <span class:staged={item.staged}>{item.staged}</span>
+        /
+        <span class:unstaged={item.unstaged}>{item.unstaged}</span>
+      </span>
+    {/if}
+  {/snippet}
+  {#snippet worktreeRow(item, name, key, depth)}
+    {@const active = name === repo && key === worktree}
+    <button
+      type="button"
+      class="repo-row worktree-row"
+      style={`--depth:${depth}`}
+      class:active
+      aria-pressed={active}
+      data-repo={name || null}
+      data-worktree={item.key}
+      {@attach tooltip(item.path)}
+      onclick={() => onSelectRepo(name, key)}
+    >
+      <span class="branch-icon" style={`mask-image:url('${branchIcon}')`} aria-hidden="true"></span>
+      <span class="file-name">{item.key}</span>
+      {#if item.main}<span class="worktree-tag">main</span>{/if}
+      {@render changeCount(item)}
+    </button>
+  {/snippet}
   {#if workspace}
     <div class="sidebar-heading">
       <span class="workspace-name" {@attach tooltip(workspace)}>{workspaceName.toUpperCase()}</span>
@@ -59,37 +151,64 @@
     </div>
     <div id="repo-list" class="repo-list">
       {#each visibleRepos as item (item.name)}
-        <button
-          type="button"
-          class="repo-row"
-          style="--depth:0"
-          class:active={item.name === repo}
-          aria-pressed={item.name === repo}
-          data-repo={item.name}
-          {@attach tooltip(item.path)}
-          onclick={() => onSelectRepo(item.name)}
-        >
-          <span
-            class="folder-icon"
-            style={`mask-image:url('${folderIcon}')`}
-            aria-hidden="true"
-          ></span>
-          <span class="file-name">{item.name}</span>
-          {#if item.changes}
-            <span
-              class="repo-changes"
-              aria-label={`${item.staged} staged, ${item.unstaged} unstaged`}
+        {@const open = isExpanded(item)}
+        {@const grouped = item.worktrees.length > 0}
+        {@const active = item.name === repo && (grouped ? !open : !worktree)}
+        <div class="repo-line">
+          {#if item.worktrees.length}
+            <button
+              type="button"
+              class="worktree-toggle"
+              aria-label={`${open ? 'Hide' : 'Show'} worktrees of ${item.name}`}
+              aria-expanded={open}
+              onclick={() => setExpanded(item, !isExpanded(item))}
             >
-              <span class:staged={item.staged}>{item.staged}</span>
-              /
-              <span class:unstaged={item.unstaged}>{item.unstaged}</span>
-            </span>
+              {open ? '▾' : '▸'}
+            </button>
           {/if}
-        </button>
+          <button
+            type="button"
+            class="repo-row"
+            class:nested
+            style="--depth:0"
+            class:active
+            aria-pressed={active}
+            data-repo={item.name}
+            {@attach tooltip(item.branch ? `${item.path}\n${item.branch}` : item.path)}
+            onclick={() => selectRepo(item)}
+          >
+            <span
+              class="folder-icon"
+              style={`mask-image:url('${folderIcon}')`}
+              aria-hidden="true"
+            ></span>
+            <span class="file-name">{item.name}</span>
+            {#if !grouped}{@render changeCount(item)}{:else if !open}{@render changeCount(
+                totalChanges(item),
+              )}{/if}
+          </button>
+        </div>
+        {#if open}
+          {#each item.shown as child (child.key)}
+            {@render worktreeRow(child, item.name, child.select, 2)}
+          {/each}
+        {/if}
       {:else}
         <div class="sidebar-empty">
           {repos.length ? 'No matching repositories' : 'No repositories'}
         </div>
+      {/each}
+    </div>
+  {:else if worktrees.length > 1}
+    <div class="sidebar-heading">
+      <span>WORKTREES</span>
+      <span class="file-count">{worktrees.length}</span>
+    </div>
+    <div id="worktree-list" class="repo-list">
+      {#each visibleWorktrees as item (item.key)}
+        {@render worktreeRow(item, '', item.current ? '' : item.key, 0)}
+      {:else}
+        <div class="sidebar-empty">No matching worktrees</div>
       {/each}
     </div>
   {/if}
@@ -246,6 +365,47 @@
     overflow: auto;
     padding: 0 5px 8px;
     border-bottom: 1px solid var(--border-subtle);
+  }
+  .repo-line {
+    position: relative;
+  }
+  .repo-row.nested {
+    padding-left: 22px;
+  }
+  .worktree-toggle {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 3px;
+    z-index: 1;
+    width: 18px;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--text-subtle);
+  }
+  .worktree-toggle:hover {
+    color: var(--text);
+  }
+  .branch-icon {
+    color: var(--text-subtle);
+    background: currentColor;
+    mask-position: center;
+    mask-size: contain;
+    mask-repeat: no-repeat;
+    width: 14px;
+    height: 14px;
+    flex: none;
+  }
+  .worktree-row .file-name {
+    font-weight: 560;
+  }
+  .worktree-tag {
+    border-radius: 4px;
+    background: var(--surface-control);
+    color: var(--text-muted);
+    padding: 1px 5px;
+    font-size: 10px;
   }
   .repo-row.active {
     background: var(--accent-bg);
