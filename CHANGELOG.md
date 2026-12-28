@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.8.0](https://github.com/VitaliyR/difero/compare/difero-v1.7.0...difero-v1.8.0) (2026-12-28)
+
+
+### Features
+
+* remove worktree ([eab7c9c](https://github.com/VitaliyR/difero/commit/eab7c9c47c76d5ad61873525ad9ad0f0471fd0cc))
+
 ## [1.7.0](https://github.com/VitaliyR/difero/compare/difero-v1.6.2...difero-v1.7.0) (2026-12-21)
 
 
