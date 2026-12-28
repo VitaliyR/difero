@@ -3,6 +3,7 @@
   import branchIcon from './assets/branch.svg';
   import folderIcon from './assets/folder.svg';
   import plusIcon from './assets/plus.svg';
+  import trashIcon from './assets/trash.svg';
   import { tooltip } from './tooltip.js';
 
   let {
@@ -12,6 +13,7 @@
     repo,
     worktree,
     onSelectRepo,
+    onDeleteWorktree,
     files,
     loaded,
     commentsByPath,
@@ -127,22 +129,44 @@
   {/snippet}
   {#snippet worktreeRow(item, name, key, depth)}
     {@const active = name === repo && key === worktree}
-    <button
-      type="button"
-      class="repo-row worktree-row"
-      style={`--depth:${depth}`}
-      class:active
-      aria-pressed={active}
-      data-repo={name || null}
-      data-worktree={item.key}
-      {@attach tooltip(item.path)}
-      onclick={() => onSelectRepo(name, key)}
-    >
-      <span class="branch-icon" style={`mask-image:url('${branchIcon}')`} aria-hidden="true"></span>
-      <span class="file-name">{item.key}</span>
-      {#if item.main}<span class="worktree-tag">main</span>{/if}
-      {@render changeCount(item)}
-    </button>
+    {@const deletable = Boolean(key) && !item.main}
+    <div class="repo-line" class:deletable>
+      <button
+        type="button"
+        class="repo-row worktree-row"
+        style={`--depth:${depth}`}
+        class:active
+        aria-pressed={active}
+        data-repo={name || null}
+        data-worktree={item.key}
+        {@attach tooltip(item.path)}
+        onclick={() => onSelectRepo(name, key)}
+      >
+        <span
+          class="branch-icon"
+          style={`mask-image:url('${branchIcon}')`}
+          aria-hidden="true"
+        ></span>
+        <span class="file-name">{item.key}</span>
+        {#if item.main}<span class="worktree-tag">main</span>{/if}
+        {@render changeCount(item)}
+      </button>
+      {#if deletable}
+        <button
+          type="button"
+          class="delete-worktree"
+          aria-label={`Delete worktree ${item.key}`}
+          {@attach tooltip('Delete worktree')}
+          onclick={() => onDeleteWorktree(name, item)}
+        >
+          <span
+            class="trash-icon"
+            style={`mask-image:url('${trashIcon}')`}
+            aria-hidden="true"
+          ></span>
+        </button>
+      {/if}
+    </div>
   {/snippet}
   {#if workspace}
     <div class="sidebar-heading">
@@ -387,6 +411,45 @@
   .worktree-toggle:hover {
     color: var(--text);
   }
+  .delete-worktree {
+    position: absolute;
+    top: 50%;
+    right: 4px;
+    display: none;
+    place-items: center;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: 4px;
+    transform: translateY(-50%);
+    background: var(--surface-control);
+    color: var(--text-subtle);
+  }
+  .repo-line:hover .delete-worktree,
+  .delete-worktree:focus-visible {
+    display: grid;
+  }
+  .delete-worktree:hover {
+    background: var(--surface-hover);
+    color: var(--del);
+  }
+  .delete-worktree:focus-visible {
+    outline: none;
+    box-shadow: inset 0 0 0 2px var(--accent-hover);
+  }
+  .deletable:hover .repo-changes {
+    visibility: hidden;
+  }
+  .trash-icon {
+    display: block;
+    width: 14px;
+    height: 14px;
+    background: currentColor;
+    mask-position: center;
+    mask-size: contain;
+    mask-repeat: no-repeat;
+  }
   .branch-icon {
     color: var(--text-subtle);
     background: currentColor;
@@ -571,6 +634,14 @@
     .file-row,
     .folder-row {
       min-height: 36px;
+    }
+  }
+  @media (hover: none) {
+    .delete-worktree {
+      display: grid;
+    }
+    .deletable .repo-row {
+      padding-right: 30px;
     }
   }
 </style>

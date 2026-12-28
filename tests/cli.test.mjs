@@ -429,6 +429,45 @@ test('a repository with worktrees lists them all, marking the current one', asyn
   );
 });
 
+test('a linked worktree can be deleted, but not the main or current one', async (t) => {
+  const outer = await realpath(await mkdtemp(join(tmpdir(), 'difero-worktrees-')));
+  t.after(() => rm(outer, { recursive: true, force: true }));
+  const main = join(outer, 'main');
+  await makeCommittedRepo(main);
+  for (const name of ['feat', 'clean', 'dirty']) {
+    execFileSync('git', ['-C', main, 'worktree', 'add', '-q', '-b', name, join(outer, name)]);
+  }
+  await writeFile(join(outer, 'dirty', 'new.txt'), 'new\n');
+
+  const { server } = await startServer({ cwd: join(outer, 'feat'), assetsDir: outer });
+  t.after(() => server.close());
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const remove = (query, site = 'same-origin') =>
+    fetch(`${base}/api/worktree/remove?${query}`, {
+      method: 'POST',
+      headers: { 'sec-fetch-site': site },
+    });
+
+  assert.equal((await remove('worktree=clean', 'cross-site')).status, 403);
+  for (const worktree of ['main', 'feat', 'missing']) {
+    assert.equal((await remove(`worktree=${worktree}`)).status, 400);
+  }
+  assert.equal((await remove('worktree=clean')).status, 204);
+  assert.equal((await remove('worktree=dirty')).status, 500);
+  assert.equal((await remove('worktree=dirty&force=1')).status, 204);
+
+  const { worktrees } = await (await fetch(`${base}/api/repos`)).json();
+  assert.deepEqual(
+    worktrees.map(({ key }) => key),
+    ['main', 'feat'],
+  );
+  await assert.rejects(stat(join(outer, 'dirty')));
+  assert.match(
+    execFileSync('git', ['-C', main, 'branch', '--list', 'clean'], { encoding: 'utf8' }),
+    /clean/,
+  );
+});
+
 test('the events stream of a worktree reports staging and commits', async (t) => {
   const outer = await realpath(await mkdtemp(join(tmpdir(), 'difero-worktrees-')));
   t.after(() => rm(outer, { recursive: true, force: true }));

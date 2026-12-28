@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -738,6 +738,39 @@ test('a repository with worktrees lists them flat and switches between them', as
   await page.locator('.repo-row[data-worktree="feat"]').click();
   await page.locator('.file-row[data-path="feat.txt"]').waitFor();
   assert.equal(new URL(page.url()).searchParams.get('worktree'), null);
+});
+
+test('a worktree is deleted from the sidebar after confirming', async (t) => {
+  const outer = await realpath(await mkdtemp(join(tmpdir(), 'difero-browser-worktrees-')));
+  t.after(() => rm(outer, { recursive: true, force: true }));
+  await makeWorktrees(outer);
+
+  const { server, url } = await startServer({ cwd: outer, assetsDir });
+  t.after(() => closeServer(server));
+  const browser = await chromium.launch({ headless: true });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  await page.goto(`${url}?repo=app&worktree=feat`);
+  await page.locator('.file-row[data-path="feat.txt"]').waitFor();
+  assert.equal(await page.getByRole('button', { name: 'Delete worktree main' }).count(), 0);
+
+  const remove = page.getByRole('button', { name: 'Delete worktree feat' });
+  await page.locator('.repo-row[data-worktree="feat"]').hover();
+  await remove.click();
+  const dialog = page.locator('#confirm-dialog');
+  await dialog.waitFor();
+  assert.match(await dialog.innerText(), /1 uncommitted change, which will be lost/);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  assert.equal(await dialog.isVisible(), false);
+  assert.equal(await page.locator('.repo-row[data-worktree="feat"]').count(), 1);
+
+  await page.locator('.repo-row[data-worktree="feat"]').hover();
+  await remove.click();
+  await dialog.getByRole('button', { name: 'Delete' }).click();
+  await page.locator('.file-row[data-path="main.txt"]').waitFor();
+  assert.equal(await page.locator('.repo-row[data-worktree]').count(), 0);
+  assert.equal(new URL(page.url()).searchParams.get('worktree'), null);
+  await assert.rejects(stat(join(outer, 'app-feat')));
 });
 
 test('a small change in a large file starts expanded', async (t) => {

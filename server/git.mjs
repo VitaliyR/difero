@@ -143,6 +143,10 @@ export async function listWorktrees(root) {
   });
 }
 
+export async function removeWorktree(root, path, { force = false } = {}) {
+  await git(root, ['worktree', 'remove', ...(force ? ['--force'] : []), path]);
+}
+
 export async function countChanges(root) {
   const output = await git(
     root,

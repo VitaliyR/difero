@@ -8,6 +8,7 @@ import {
   findRoot,
   listWorktrees,
   mapLimit,
+  removeWorktree,
   stageAll,
   undoStageAll,
 } from './git.mjs';
@@ -172,6 +173,23 @@ export async function startServer({
           response.writeHead(204).end();
           return;
         }
+      }
+      if (request.method === 'POST' && url.pathname === '/api/worktree/remove') {
+        if (!isSameOrigin(request)) {
+          response.writeHead(403).end('Forbidden');
+          return;
+        }
+        const repo = await repoRoot(url);
+        const key = url.searchParams.get('worktree');
+        const self = await realpath(repo).catch(() => repo);
+        const worktree = (await listWorktrees(repo)).find((item) => item.key === key);
+        if (!worktree || worktree.main || worktree.path === self) {
+          throw Object.assign(new Error('Cannot delete this worktree'), { status: 400 });
+        }
+        await removeWorktree(repo, worktree.path, { force: url.searchParams.has('force') });
+        knownWorktrees.delete(`${repo}\0${key}`);
+        response.writeHead(204).end();
+        return;
       }
       if (request.method === 'POST' && url.pathname === '/api/reveal') {
         if (!reveal || !isSameOrigin(request)) {

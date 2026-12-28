@@ -480,6 +480,22 @@ export class ReviewState {
     }
   }
 
+  async removeWorktree(repo, worktree, { force = false } = {}) {
+    const params = new URLSearchParams({
+      ...(this.workspace ? { repo } : {}),
+      worktree,
+      ...(force ? { force: '1' } : {}),
+    });
+    try {
+      const response = await fetch(`/api/worktree/remove?${params}`, { method: 'POST' });
+      if (!response.ok) throw new Error(await response.text());
+      this.toast(`Deleted worktree ${worktree}`);
+    } catch (error) {
+      this.toast(`Could not delete worktree: ${error.message}`);
+    }
+    await this.loadRepos();
+  }
+
   async revealFile(path) {
     const params = new URLSearchParams({ path, ...this.target() });
     try {

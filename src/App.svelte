@@ -5,6 +5,7 @@
   import DiffCard from './DiffCard.svelte';
   import ContentHeader from './ContentHeader.svelte';
   import EmptyState from './EmptyState.svelte';
+  import ConfirmDialog from './ConfirmDialog.svelte';
   import HelpDialog from './HelpDialog.svelte';
   import SidebarResizer from './SidebarResizer.svelte';
   import Toast from './Toast.svelte';
@@ -17,6 +18,8 @@
   let sidebarWidth = $state(270);
   let shortcutsOpen = $state(false);
   let sidebarOpen = $state(false);
+  let worktreeToDelete = $state(null);
+  let confirmOpen = $state(false);
   let repoName = $derived(review.root && review.targetName());
 
   onMount(() => {
@@ -29,7 +32,7 @@
   });
 
   function handleKeyDown(event) {
-    if (shortcutsOpen) return;
+    if (shortcutsOpen || confirmOpen) return;
     if (sidebarOpen && event.key === 'Escape') {
       sidebarOpen = false;
       return;
@@ -125,6 +128,10 @@
         sidebarOpen = false;
         review.setRepo(name, worktree);
       }}
+      onDeleteWorktree={(repo, worktree) => {
+        worktreeToDelete = { repo, ...worktree };
+        confirmOpen = true;
+      }}
       files={review.files}
       loaded={review.loaded}
       commentsByPath={review.commentsByPath}
@@ -191,6 +198,32 @@
 </div>
 
 <HelpDialog bind:open={shortcutsOpen} workspace={Boolean(review.workspace)} />
+<ConfirmDialog
+  bind:open={confirmOpen}
+  title="Delete worktree"
+  onConfirm={() =>
+    review.removeWorktree(worktreeToDelete.repo, worktreeToDelete.key, {
+      force: Boolean(worktreeToDelete.changes),
+    })}
+>
+  {#if worktreeToDelete}
+    <p>
+      Delete the worktree <strong>{worktreeToDelete.key}</strong>
+      at
+      <code>{worktreeToDelete.path}</code>
+      ?{#if worktreeToDelete.branch}
+        The branch <strong>{worktreeToDelete.branch}</strong>
+        is kept.{/if}
+    </p>
+    {#if worktreeToDelete.changes}
+      <p class="confirm-warning">
+        It has {worktreeToDelete.changes} uncommitted {worktreeToDelete.changes === 1
+          ? 'change'
+          : 'changes'}, which will be lost.
+      </p>
+    {/if}
+  {/if}
+</ConfirmDialog>
 <Toast
   message={review.toastMessage}
   visible={review.toastVisible}
@@ -201,6 +234,9 @@
 />
 
 <style>
+  .confirm-warning {
+    color: var(--del);
+  }
   .layout {
     display: grid;
     grid-template-columns: var(--sidebar-width, 270px) 5px minmax(0, 1fr);

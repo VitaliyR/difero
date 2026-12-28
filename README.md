@@ -35,7 +35,9 @@ too, wherever they are on disk. In a folder of repositories they sit under their
 repository, named by branch, and a worktree found in the folder is shown there
 rather than as a repository of its own. In a single repository the sidebar lists
 every worktree, with the one difero was started in selected. Worktrees whose
-folder was deleted are hidden.
+folder was deleted are hidden. Hover a linked worktree to delete it with
+`git worktree remove`, after a confirmation; its branch is kept. The main
+worktree and the one difero was started in can't be deleted.
 
 When developing this checkout:
 
